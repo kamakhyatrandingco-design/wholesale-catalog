@@ -1,338 +1,160 @@
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 import matter from 'gray-matter';
 import { NextResponse } from 'next/server';
-import { listFiles, getFile, putFile, deleteFile } from '@/app/lib/github';
-import { getDbProducts, saveDbProduct, deleteDbProduct, isDatabaseConfigured, getDatabaseProvider } from '@/app/lib/db';
+import { getClientIp, requireAdmin } from '@/app/lib/auth';
+import { loadCatalogProducts } from '@/app/lib/catalog';
+import {
+  deleteDbProduct,
+  getDatabaseProvider,
+  isDatabaseConfigured,
+  recordAuditLog,
+  saveDbProduct,
+} from '@/app/lib/db';
+import { isValidId, validateProductInput } from '@/app/lib/validation.mjs';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const PRODUCTS_DIR = 'content/products';
-const LOCAL_PRODUCTS_DIR = path.join(process.cwd(), 'content/products');
-const DELETED_REGISTRY_FILE = path.join(process.cwd(), 'content/deleted-products.json');
+const LOCAL_PRODUCTS_DIR = path.join(process.cwd(), 'content', 'products');
 
-// Persistent deleted products tracking
-function getDeletedIds() {
+export async function GET(req) {
+  const auth = requireAdmin(req);
+  if (!auth.authorized) return auth.response;
+
   try {
-    if (fs.existsSync(DELETED_REGISTRY_FILE)) {
-      const raw = fs.readFileSync(DELETED_REGISTRY_FILE, 'utf8');
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) return new Set(arr);
+    const products = await loadCatalogProducts({ includeInactive: true });
+    return NextResponse.json({
+      success: true,
+      provider: getDatabaseProvider(),
+      products,
+    });
+  } catch (err) {
+    console.error('[api/admin/products GET]', err);
+    return NextResponse.json(
+      { success: false, error: 'Failed to load products.' },
+      { status: 500 }
+    );
+  }
+}
+
+async function persistProduct(req, { requireId }) {
+  const auth = requireAdmin(req);
+  if (!auth.authorized) return auth.response;
+
+  try {
+    const body = await req.json().catch(() => ({}));
+    const checked = validateProductInput(body, { requireId });
+    if (!checked.ok) {
+      return NextResponse.json({ success: false, error: checked.error }, { status: 400 });
     }
-  } catch {}
-  return new Set();
-}
 
-function recordDeletedId(id) {
-  try {
-    const set = getDeletedIds();
-    set.add(id);
-    fs.writeFileSync(DELETED_REGISTRY_FILE, JSON.stringify(Array.from(set), null, 2), 'utf8');
-  } catch {}
-}
+    const product = checked.data;
+    const ip = getClientIp(req);
 
-function removeDeletedId(id) {
-  try {
-    const set = getDeletedIds();
-    set.delete(id);
-    fs.writeFileSync(DELETED_REGISTRY_FILE, JSON.stringify(Array.from(set), null, 2), 'utf8');
-  } catch {}
-}
-
-// Helper to sanitize slug
-function createSlug(title, sku) {
-  const base = (title || sku || 'product')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)+/g, '');
-  return base || `product-${Date.now()}`;
-}
-
-// GET all products: Cloud DB first -> GitHub API second -> Local file fallback third
-export async function GET() {
-  const deletedSet = getDeletedIds();
-
-  // Tier 1: Cloud Database (Supabase / Neon Postgres)
-  if (isDatabaseConfigured()) {
-    try {
-      const dbProducts = await getDbProducts();
-      if (Array.isArray(dbProducts) && dbProducts.length > 0) {
-        const valid = dbProducts.filter(p => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
-        return NextResponse.json({
+    if (isDatabaseConfigured()) {
+      const saved = await saveDbProduct(product);
+      await recordAuditLog({
+        actor: 'admin',
+        action: requireId ? 'product_updated' : 'product_created',
+        entityType: 'product',
+        entityId: saved.id,
+        metadata: { sku: saved.sku, title: saved.title },
+        ipAddress: ip,
+      });
+      return NextResponse.json(
+        {
           success: true,
           provider: getDatabaseProvider(),
-          products: valid
-        });
-      }
-    } catch (dbErr) {
-      console.warn("[Admin API] Cloud database fetch error:", dbErr.message);
-    }
-  }
-
-  // Tier 2: GitHub API
-  if (process.env.GITHUB_TOKEN) {
-    try {
-      const files = await listFiles(PRODUCTS_DIR);
-      const mdFiles = files.filter((f) => f.name.endsWith('.md'));
-
-      const products = await Promise.all(
-        mdFiles.map(async (file) => {
-          const result = await getFile(file.path);
-          if (!result) return null;
-
-          const { data, content } = matter(result.content);
-          return {
-            id: file.name.replace('.md', ''),
-            slug: file.name.replace('.md', ''),
-            _sha: result.sha,
-            ...data,
-            description: data.description || content || '',
-          };
-        })
+          product: saved,
+        },
+        { status: requireId ? 200 : 201 }
       );
-
-      const validProducts = products.filter(Boolean).filter(p => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
-      if (validProducts.length > 0) {
-        return NextResponse.json({
-          success: true,
-          provider: 'github',
-          products: validProducts
-        });
-      }
-    } catch (err) {
-      console.warn("GitHub admin products fetch failed, using local fallback:", err.message);
     }
-  }
 
-  // Tier 3: Local fallback (works on dev and read-only serverless bundles with 1 demo product)
-  try {
-    if (fs.existsSync(LOCAL_PRODUCTS_DIR)) {
-      const files = fs.readdirSync(LOCAL_PRODUCTS_DIR);
-      const products = files
-        .filter((f) => f.endsWith('.md'))
-        .map((fileName) => {
-          const filePath = path.join(LOCAL_PRODUCTS_DIR, fileName);
-          const fileContent = fs.readFileSync(filePath, 'utf8');
-          const { data, content } = matter(fileContent);
-          return {
-            id: fileName.replace('.md', ''),
-            slug: fileName.replace('.md', ''),
-            ...data,
-            description: data.description || content || '',
-          };
-        })
-        .filter(p => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
-
-      return NextResponse.json({
-        success: true,
-        provider: 'local',
-        products
-      });
+    // Local dev fallback only — never pretends success on read-only serverless filesystems
+    fs.mkdirSync(LOCAL_PRODUCTS_DIR, { recursive: true });
+    const filePath = path.join(LOCAL_PRODUCTS_DIR, `${product.slug}.md`);
+    const resolved = path.resolve(filePath);
+    if (!resolved.startsWith(path.resolve(LOCAL_PRODUCTS_DIR) + path.sep)) {
+      return NextResponse.json({ success: false, error: 'Invalid product path.' }, { status: 400 });
     }
-    return NextResponse.json({ success: true, provider: 'local', products: [] });
-  } catch (error) {
+    const { description, ...frontMatter } = product;
+    const md = matter.stringify(description || '', { ...frontMatter, description: description || '' });
+    fs.writeFileSync(resolved, md, 'utf8');
+
     return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
+      { success: true, provider: 'local', product },
+      { status: requireId ? 200 : 201 }
+    );
+  } catch (err) {
+    console.error('[api/admin/products SAVE]', err);
+    const msg = String(err?.message || '');
+    const isConflict = err?.code === '23505' || /duplicate key|already exists/i.test(msg);
+    return NextResponse.json(
+      { success: false, error: msg || 'Failed to save product.' },
+      { status: isConflict ? 409 : 500 }
     );
   }
 }
 
-// POST create new product
 export async function POST(req) {
-  try {
-    const product = await req.json();
-    let slug = product.slug || createSlug(product.title, product.sku);
-
-    return await handleSave(slug, product);
-  } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
-  }
+  return persistProduct(req, { requireId: false });
 }
 
-// PUT update existing product
 export async function PUT(req) {
-  try {
-    const product = await req.json();
-    const slug = product.id || product.slug;
-
-    if (!slug) {
-      return NextResponse.json(
-        { success: false, error: 'Product slug/id is required' },
-        { status: 400 }
-      );
-    }
-
-    return await handleSave(slug, product);
-  } catch (error) {
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
-  }
+  return persistProduct(req, { requireId: true });
 }
 
-// DELETE product
 export async function DELETE(req) {
+  const auth = requireAdmin(req);
+  if (!auth.authorized) return auth.response;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
-
-    if (!id) {
+    if (!isValidId(id)) {
       return NextResponse.json(
-        { success: false, error: 'Product id is required' },
+        { success: false, error: 'Valid product id is required.' },
         { status: 400 }
       );
     }
 
-    // 1. Record in persistent deleted registry
-    recordDeletedId(id);
+    const ip = getClientIp(req);
 
-    // 2. Delete from Cloud Database (Supabase / Neon Postgres)
-    let dbDeleted = false;
     if (isDatabaseConfigured()) {
-      try {
-        dbDeleted = await deleteDbProduct(id);
-      } catch (dbErr) {
-        console.warn("[Admin API] DB delete error:", dbErr.message);
+      const deleted = await deleteDbProduct(id);
+      if (!deleted) {
+        return NextResponse.json(
+          { success: false, error: 'Product not found.' },
+          { status: 404 }
+        );
       }
+      await recordAuditLog({
+        actor: 'admin',
+        action: 'product_deleted',
+        entityType: 'product',
+        entityId: id,
+        ipAddress: ip,
+      });
+      return NextResponse.json({ success: true, deletedId: id });
     }
 
-    // 3. Try GitHub API if configured
-    let gitDeleted = false;
-    if (process.env.GITHUB_TOKEN) {
-      try {
-        const filePath = `${PRODUCTS_DIR}/${id}.md`;
-        const existing = await getFile(filePath);
-        if (existing) {
-          await deleteFile(filePath, existing.sha, `delete: remove product ${id} from catalog`);
-          gitDeleted = true;
-        }
-      } catch (err) {
-        console.warn("GitHub delete failed:", err.message);
-      }
+    const filePath = path.join(LOCAL_PRODUCTS_DIR, `${id}.md`);
+    const resolved = path.resolve(filePath);
+    if (!resolved.startsWith(path.resolve(LOCAL_PRODUCTS_DIR) + path.sep)) {
+      return NextResponse.json({ success: false, error: 'Invalid product path.' }, { status: 400 });
     }
-
-    // 4. Local file deletion fallback
-    try {
-      const localFilePath = path.join(LOCAL_PRODUCTS_DIR, `${id}.md`);
-      if (fs.existsSync(localFilePath)) {
-        fs.unlinkSync(localFilePath);
-      }
-    } catch (fsErr) {
-      console.warn("Local filesystem delete note:", fsErr.message);
+    if (!fs.existsSync(resolved)) {
+      return NextResponse.json({ success: false, error: 'Product not found.' }, { status: 404 });
     }
-
-    return NextResponse.json({
-      success: true,
-      deletedId: id,
-      dbDeleted,
-      gitDeleted,
-      message: `Product '${id}' removed permanently from catalog.`
-    });
-  } catch (error) {
+    fs.unlinkSync(resolved);
+    return NextResponse.json({ success: true, deletedId: id });
+  } catch (err) {
+    console.error('[api/admin/products DELETE]', err);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: err.message || 'Failed to delete product.' },
       { status: 500 }
     );
-  }
-}
-
-async function handleSave(slug, product) {
-  // If product was previously deleted, unblock it
-  removeDeletedId(slug);
-  if (product.id) removeDeletedId(product.id);
-
-  const frontMatter = {
-    title: product.title || 'Untitled Apparel',
-    sku: product.sku || `KTC-${Date.now().toString().slice(-6)}`,
-    category: product.category || 'Ethnic Wear',
-    fabric: product.fabric || 'Cotton Blend',
-    retail_price: Number(product.retail_price) || 0,
-    wholesale_price: Number(product.wholesale_price) || 0,
-    moq: Number(product.moq) || 1,
-    sizes:
-      Array.isArray(product.sizes) && product.sizes.length
-        ? product.sizes
-        : ['Free Size'],
-    image:
-      product.image ||
-      'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&q=80&w=900',
-    ai_model_image: product.ai_model_image || product.image || '',
-    description: product.description || '',
-    stock: product.stock !== undefined ? Number(product.stock) : 120,
-    color_variants: Array.isArray(product.color_variants)
-      ? product.color_variants
-      : [],
-  };
-
-  const productObject = { id: slug, slug, ...frontMatter };
-
-  // Tier 1: Cloud Database (Supabase / Neon Postgres)
-  let savedToDb = false;
-  if (isDatabaseConfigured()) {
-    try {
-      const saved = await saveDbProduct(productObject);
-      savedToDb = true;
-      return NextResponse.json({
-        success: true,
-        savedToDb: true,
-        provider: getDatabaseProvider(),
-        message: 'Product saved successfully to Cloud Database!',
-        product: saved || productObject
-      });
-    } catch (dbErr) {
-      console.warn("[Admin API] Database save failed, attempting fallbacks:", dbErr.message);
-    }
-  }
-
-  // Tier 2: GitHub API commit
-  const fileContent = matter.stringify(product.description || '', frontMatter);
-  if (process.env.GITHUB_TOKEN) {
-    try {
-      const filePath = `${PRODUCTS_DIR}/${slug}.md`;
-      const existing = await getFile(filePath);
-      const sha = existing ? existing.sha : null;
-      const action = sha ? 'update' : 'add';
-      const commitMessage = `${action}: ${frontMatter.title} (${frontMatter.sku}) in catalog`;
-
-      await putFile(filePath, fileContent, commitMessage, sha);
-
-      return NextResponse.json({
-        success: true,
-        gitSynced: true,
-        message: 'Product saved and committed to GitHub repository!',
-        product: productObject,
-      });
-    } catch (err) {
-      console.warn("GitHub commit failed, trying local save:", err.message);
-    }
-  }
-
-  // Tier 3: Local filesystem write (if writable)
-  try {
-    if (!fs.existsSync(LOCAL_PRODUCTS_DIR)) {
-      fs.mkdirSync(LOCAL_PRODUCTS_DIR, { recursive: true });
-    }
-    const localFilePath = path.join(LOCAL_PRODUCTS_DIR, `${slug}.md`);
-    fs.writeFileSync(localFilePath, fileContent, 'utf8');
-
-    return NextResponse.json({
-      success: true,
-      message: 'Product saved successfully to catalog',
-      product: productObject,
-    });
-  } catch (fsErr) {
-    // If read-only filesystem (EROFS on Netlify/Vercel) and no database configured:
-    return NextResponse.json({
-      success: true,
-      clientSync: true,
-      message: 'Product saved to active browser catalog! (Tip: Connect free Supabase DB for instant cloud sync)',
-      product: productObject,
-    });
   }
 }
