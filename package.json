@@ -1,21 +1,16 @@
 {
-  "name": "my-wholesale-b2b",
-  "version": "0.1.0",
+  "name": "ktc-wholesale-catalog",
+  "version": "1.0.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "microservices": "node scripts/start-microservices.js",
-    "service:gateway": "node services/api-gateway/server.js",
-    "service:catalog": "node services/catalog-service/server.js",
-    "service:auth": "node services/auth-service/server.js",
-    "service:order": "node services/order-service/server.js",
-    "service:ai": "python services/ai-service/main.py"
+    "test": "node --test tests/*.test.mjs",
+    "hash-password": "node scripts/hash-password.mjs"
   },
   "dependencies": {
-    "@gradio/client": "^2.5.1",
     "@neondatabase/serverless": "^1.2.0",
     "@supabase/supabase-js": "^2.118.0",
     "gray-matter": "^4.0.3",
@@ -28,5 +23,8 @@
     "eslint": "^9",
     "eslint-config-next": "16.3.4",
     "tailwindcss": "^4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }

@@ -4,6 +4,7 @@
 
 [build.environment]
   NODE_VERSION = "20"
+  NEXT_PUBLIC_STORE_MODE = "retail"
 
 [functions]
   included_files = ["content/**"]
@@ -11,7 +12,6 @@
 [[plugins]]
   package = "@netlify/plugin-nextjs"
 
-# Security & Crawler Access Rules
 [[headers]]
   for = "/*"
   [headers.values]
@@ -23,13 +23,13 @@
     Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
 
 [[headers]]
-  for = "/robots.txt"
+  for = "/admin*"
   [headers.values]
-    Content-Type = "text/plain; charset=utf-8"
-    Cache-Control = "public, max-age=86400"
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+    Cache-Control = "no-store"
 
 [[headers]]
-  for = "/sitemap.xml"
+  for = "/api/admin/*"
   [headers.values]
-    Content-Type = "application/xml; charset=utf-8"
-    Cache-Control = "public, max-age=86400"
+    X-Robots-Tag = "noindex, nofollow"
+    Cache-Control = "no-store"

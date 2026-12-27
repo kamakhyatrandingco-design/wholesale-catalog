@@ -1,51 +1,30 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import { getBuildStoreMode } from './commerce.mjs';
 
 /**
- * Determines whether the current deployment or visitor is on:
- * - Netlify (ktcfashion.netlify.app) => RETAIL ONLY (Single pieces, no MOQs, doorstep delivery)
- * - Vercel (wholesale-catalog-ktc8.vercel.app) => WHOLESALE ONLY (B2B lots, ex-mill wholesale rates, bulk POs)
- *
- * Query Parameter Overrides (for instant testing on all devices & links):
- * - ?mode=retail or ?platform=netlify => RETAIL
- * - ?mode=wholesale or ?platform=vercel => WHOLESALE
+ * Resolves active deployment mode ('retail' | 'wholesale').
+ * Server snapshot matches NEXT_PUBLIC_STORE_MODE so Netlify (retail) and
+ * Vercel (wholesale) hydrate with zero mismatch.
  */
-export function getStoreMode() {
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    const params = new URLSearchParams(window.location.search);
-
-    // 1. Explicit query parameter override (works on all devices & links)
-    const modeParam = params.get('mode');
-    if (modeParam === 'retail') return 'retail';
-    if (modeParam === 'wholesale') return 'wholesale';
-
-    const platformParam = params.get('platform');
-    if (platformParam === 'netlify') return 'retail';
-    if (platformParam === 'vercel') return 'wholesale';
-
-    // 2. Netlify URL detection => RETAIL ONLY
-    if (host.includes('netlify.app') || host.includes('ktcfashion') || host.includes('retail')) {
-      return 'retail';
-    }
-
-    // 3. Vercel URL detection => WHOLESALE ONLY
-    if (host.includes('vercel.app') || host.includes('wholesale')) {
-      return 'wholesale';
-    }
+function getClientStoreMode() {
+  if (typeof window === 'undefined') {
+    return getBuildStoreMode();
   }
+  const params = new URLSearchParams(window.location.search);
+  const modeParam = params.get('mode');
+  if (modeParam === 'retail' || modeParam === 'wholesale') return modeParam;
 
-  // Build-time / SSR defaults
-  if (process.env.NEXT_PUBLIC_STORE_MODE === 'retail' || process.env.NETLIFY === 'true') {
-    return 'retail';
-  }
-  if (process.env.NEXT_PUBLIC_STORE_MODE === 'wholesale' || process.env.VERCEL === '1') {
-    return 'wholesale';
-  }
+  const platformParam = params.get('platform');
+  if (platformParam === 'netlify') return 'retail';
+  if (platformParam === 'vercel') return 'wholesale';
 
-  // Default to wholesale for root localhost unless specified
-  return 'wholesale';
+  const host = window.location.hostname.toLowerCase();
+  if (host.includes('netlify.app') || host.includes('ktcfashion')) return 'retail';
+  if (host.includes('vercel.app')) return 'wholesale';
+
+  return getBuildStoreMode();
 }
 
 function subscribe(callback) {
@@ -54,35 +33,18 @@ function subscribe(callback) {
   return () => window.removeEventListener('popstate', callback);
 }
 
-function getSnapshot() {
-  return getStoreMode();
-}
-
 function getServerSnapshot() {
-  if (process.env.NEXT_PUBLIC_STORE_MODE === 'retail' || process.env.NETLIFY === 'true') {
-    return 'retail';
-  }
-  return 'wholesale';
+  return getBuildStoreMode();
 }
 
 export function useStoreMode() {
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  return useSyncExternalStore(subscribe, getClientStoreMode, getServerSnapshot);
 }
 
-// Convenience helpers
 export function useIsRetail() {
-  const mode = useStoreMode();
-  return mode === 'retail';
+  return useStoreMode() === 'retail';
 }
 
 export function useIsWholesale() {
-  const mode = useStoreMode();
-  return mode === 'wholesale';
-}
-
-// Deprecated alias for backwards compatibility
-export function useIsVercel() {
-  // Backwards compat: if old code called useIsVercel expecting retail,
-  // we now return useIsRetail() so existing prop passes work cleanly as retail mode
-  return useIsRetail();
+  return useStoreMode() === 'wholesale';
 }

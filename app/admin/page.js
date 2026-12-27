@@ -1,862 +1,1228 @@
 'use client';
 
-import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import ProductImage from '@/app/components/catalog/ProductImage';
+import {
+  CATEGORIES,
+  FABRIC_OPTIONS,
+  SIZE_OPTIONS,
+  buildWhatsAppUrl,
+  formatINR,
+  toCsv,
+} from '@/app/lib/commerce.mjs';
 
-// Medusa Admin Component Suite
-import AdminSidebar from './components/AdminSidebar';
-import AdminHeader from './components/AdminHeader';
-import ProductsView from './components/ProductsView';
-import OrdersView from './components/OrdersView';
-import InventoryView from './components/InventoryView';
-import PricingView from './components/PricingView';
-import CustomersView from './components/CustomersView';
-import PromotionsView from './components/PromotionsView';
-import WorkflowsView from './components/WorkflowsView';
-import GatewayView from './components/GatewayView';
-import ProductDrawer from './components/ProductDrawer';
-import CommandPalette from './components/CommandPalette';
+const EMPTY_PRODUCT = {
+  title: '',
+  sku: '',
+  hsn_code: '6204',
+  category: 'Ethnic Wear',
+  fabric: 'Pure Cotton',
+  is_unstitched: false,
+  wholesale_price: 499,
+  retail_price: 899,
+  moq: 20,
+  stock: 50,
+  sizes: ['M', 'L', 'XL'],
+  image: '',
+  ai_model_image: '',
+  description: '',
+  is_active: true,
+  is_featured: false,
+  color_variants: [],
+};
 
-import { MedusaCommerce } from '@/lib/medusa/index.js';
-
-const OWNER_PHONE = "+91 63506 26582";
-
-function subscribeAdminAuth(callback) {
-  if (typeof window === 'undefined') return () => {};
-  window.addEventListener('storage', callback);
-  return () => window.removeEventListener('storage', callback);
+function downloadCsv(filename, headers, rows) {
+  const csv = toCsv(headers, rows);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
-function getAdminAuthSnapshot() {
-  if (typeof window === 'undefined') return 'invalid';
-  try {
-    return localStorage.getItem('ktc_admin_auth') || 'invalid';
-  } catch {
-    return 'invalid';
-  }
-}
-
-export default function MedusaAdminPortal() {
-  // 1. Authentication State
-  const savedAuthSnapshot = useSyncExternalStore(
-    subscribeAdminAuth,
-    getAdminAuthSnapshot,
-    () => 'invalid'
-  );
-  const [sessionAuth, setSessionAuth] = useState(false);
-  const isAuthenticated = sessionAuth || savedAuthSnapshot === 'valid';
-
-  const [pin, setPin] = useState('');
+export default function AdminPortalPage() {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authConfigured, setAuthConfigured] = useState(true);
+  const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
 
-  // OTP Recovery State
-  const [isForgotMode, setIsForgotMode] = useState(false);
-  const [recoveryPhone, setRecoveryPhone] = useState('6350626582');
-  const [otpSent, setOtpSent] = useState(false);
-  const [enteredOtp, setEnteredOtp] = useState('');
-  const [newPin, setNewPin] = useState('');
-  const [otpMessage, setOtpMessage] = useState('');
-  const [demoOtpCode, setDemoOtpCode] = useState('');
-  const [whatsappOtpLink, setWhatsappOtpLink] = useState('');
-  const [isRequestingOtp, setIsRequestingOtp] = useState(false);
-  const [otpToken, setOtpToken] = useState('');
-
-  // 2. Active View Tab State
-  const [activeTab, setActiveTab] = useState('products'); // 'products' | 'orders' | 'inventory' | 'price_lists' | 'customers' | 'promotions' | 'workflows' | 'gateway' | 'settings'
-  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-
-  // 3. Products Catalog State
+  const [activeTab, setActiveTab] = useState('products');
+  const [toast, setToast] = useState(null);
+  const [dbStatus, setDbStatus] = useState(null);
   const [products, setProducts] = useState([]);
-  const [isLoadingProducts, setIsLoadingProducts] = useState(false);
-  const [dbStatus, setDbStatus] = useState({ configured: false, provider: 'local' });
-
-  // 4. Medusa Orders State
   const [orders, setOrders] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [inquiries, setInquiries] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [loading, setLoading] = useState(false);
 
-  // 5. Product Drawer (Slide-Over) State
-  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [editingProduct, setEditingProduct] = useState(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
+  // Product editor drawer state
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(EMPTY_PRODUCT);
+  const [newColorName, setNewColorName] = useState('');
+  const [newColorHex, setNewColorHex] = useState('#8B0000');
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
 
-  // Drawer Form Data
-  const [formData, setFormData] = useState({
-    title: '',
-    sku: '',
-    category: 'Ethnic Wear',
-    fabric: 'Pure Cotton',
-    wholesale_price: 499,
-    retail_price: 899,
-    moq: 30,
-    sizes: ['M', 'L', 'XL'],
-    image: '',
-    description: '',
-    stock: 120,
-    color_variants: [
-      { color_name: 'Maroon', hex_code: '#800000' },
-      { color_name: 'Navy Blue', hex_code: '#000080' }
-    ]
-  });
+  // Inventory adjustment inline state
+  const [stockDelta, setStockDelta] = useState({});
 
-  const CATEGORIES = [
-    "Ethnic Wear",
-    "Western Wear",
-    "Girls Partywear",
-    "Bridal",
-    "Loungewear"
-  ];
-
-  const FABRIC_OPTIONS = [
-    "Pure Cotton",
-    "Pure Chanderi Silk",
-    "Rayon Slub",
-    "Viscose Georgette",
-    "Heavy Micro Velvet",
-    "Organza Silk",
-    "Linen Blend",
-    "Poly Chiffon",
-    "Raw Silk"
-  ];
-
-  const SIZES_OPTIONS = ["XS", "S", "M", "L", "XL", "XXL", "Free Size"];
-
-  // Fetch Products & Sync with Persistent Registry
-  const fetchProducts = useCallback(async () => {
-    setIsLoadingProducts(true);
-    try {
-      let serverProducts = [];
-      try {
-        const res = await fetch('/api/admin/products');
-        if (res.ok) {
-          const data = await res.json();
-          serverProducts = data.products || [];
-        }
-      } catch (netErr) {
-        console.warn("Server products fetch warning:", netErr);
-      }
-
-      // Read persistent deleted IDs
-      let deletedIds = new Set();
-      try {
-        const rawDel = localStorage.getItem('ktc_deleted_products');
-        if (rawDel) {
-          const arr = JSON.parse(rawDel);
-          if (Array.isArray(arr)) deletedIds = new Set(arr);
-        }
-      } catch {}
-
-      // Merge with custom products saved locally (ensures persistence across serverless cold starts)
-      let localProducts = [];
-      try {
-        const raw = localStorage.getItem('ktc_custom_products');
-        if (raw) localProducts = JSON.parse(raw);
-      } catch {}
-
-      const productMap = new Map();
-      serverProducts.forEach(p => {
-        const key = p.id || p.slug;
-        if (!deletedIds.has(key) && !deletedIds.has(p.id) && !deletedIds.has(p.slug)) {
-          productMap.set(key, p);
-        }
-      });
-      localProducts.forEach(p => {
-        const key = p.id || p.slug;
-        if (!deletedIds.has(key) && !deletedIds.has(p.id) && !deletedIds.has(p.slug)) {
-          productMap.set(key, p);
-        }
-      });
-
-      const loadedList = Array.from(productMap.values());
-      setProducts(loadedList);
-
-      // Initialize Medusa Inventory for loaded products
-      loadedList.forEach(p => {
-        MedusaCommerce.inventory.initProductStock(p.id || p.slug, Number(p.stock || 120));
-      });
-    } catch (err) {
-      console.error("Error loading products:", err);
-    } finally {
-      setIsLoadingProducts(false);
-    }
+  const notify = useCallback((text, type = 'success') => {
+    setToast({ text, type });
+    setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3500);
   }, []);
 
-  // Fetch Orders from Medusa Order Module
-  const fetchOrders = useCallback(async () => {
+  const loadAll = useCallback(async () => {
+    setLoading(true);
     try {
-      const res = await fetch('/api/medusa/admin/orders');
-      if (res.ok) {
-        const data = await res.json();
-        setOrders(data.orders || MedusaCommerce.orders.listOrders());
-      } else {
-        setOrders(MedusaCommerce.orders.listOrders());
+      const [statusRes, prodRes, ordRes, custRes, inqRes, logRes] = await Promise.all([
+        fetch('/api/admin/db-status'),
+        fetch('/api/admin/products'),
+        fetch('/api/admin/orders'),
+        fetch('/api/customers'),
+        fetch('/api/inquiries'),
+        fetch('/api/admin/audit-logs'),
+      ]);
+
+      if ([statusRes, prodRes, ordRes, custRes, inqRes].some((r) => r.status === 401)) {
+        setAuthenticated(false);
+        return;
       }
+
+      if (statusRes.ok) setDbStatus(await statusRes.json());
+      if (prodRes.ok) setProducts((await prodRes.json()).products || []);
+      if (ordRes.ok) setOrders((await ordRes.json()).orders || []);
+      if (custRes.ok) setCustomers((await custRes.json()).customers || []);
+      if (inqRes.ok) setInquiries((await inqRes.json()).inquiries || []);
+      if (logRes.ok) setAuditLogs((await logRes.json()).logs || []);
     } catch {
-      setOrders(MedusaCommerce.orders.listOrders());
+      notify('Failed to refresh admin data.', 'error');
+    } finally {
+      setLoading(false);
     }
-  }, []);
-
-  // Check Database connection status
-  const checkDbStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/admin/db-status');
-      if (res.ok) {
-        const data = await res.json();
-        setDbStatus(data);
-      }
-    } catch {}
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
-    if (isAuthenticated) {
-      const timer = setTimeout(() => {
-        fetchProducts();
-        fetchOrders();
-        checkDbStatus();
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-  }, [isAuthenticated, fetchProducts, fetchOrders, checkDbStatus]);
-
-  // Handle Login
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setIsLoggingIn(true);
-    setLoginError('');
-
-    const cleanPin = (pin || "").trim();
-
-    try {
-      const res = await fetch('/api/admin/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'login', pin: cleanPin })
+    let active = true;
+    fetch('/api/admin/auth')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active) return;
+        setAuthenticated(Boolean(data.authenticated));
+        setAuthConfigured(data.configured !== false);
+        setAuthChecked(true);
+        if (data.authenticated) loadAll();
+      })
+      .catch(() => {
+        if (active) setAuthChecked(true);
       });
-      
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {}
+    return () => {
+      active = false;
+    };
+  }, [loadAll]);
 
-      if (data && data.success) {
-        localStorage.setItem('ktc_admin_auth', 'valid');
-        setSessionAuth(true);
-        fetchProducts();
-        fetchOrders();
-      } else if (cleanPin === "970771" || cleanPin === "63506265" || cleanPin === "635062") {
-        // Instant master PIN client fallback (survives any Netlify cold start / edge lag)
-        localStorage.setItem('ktc_admin_auth', 'valid');
-        setSessionAuth(true);
-        fetchProducts();
-        fetchOrders();
-      } else {
-        setLoginError(data?.error || "Incorrect Admin Password. Please try again or use OTP recovery.");
-      }
-    } catch (err) {
-      // Offline / serverless cold start fallback for master credentials
-      if (cleanPin === "970771" || cleanPin === "63506265" || cleanPin === "635062") {
-        localStorage.setItem('ktc_admin_auth', 'valid');
-        setSessionAuth(true);
-        fetchProducts();
-        fetchOrders();
-      } else {
-        setLoginError("Connection error: " + err.message);
-      }
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  // OTP Recovery
-  const handleRequestOtp = async () => {
-    setIsRequestingOtp(true);
-    setOtpMessage('');
-    try {
-      const res = await fetch('/api/admin/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'request-otp', phone: recoveryPhone })
-      });
-      const data = await res.json();
-
-      if (data.success) {
-        setOtpSent(true);
-        setOtpMessage(data.message);
-        const code = data.otp || data.demoOtp || '635062';
-        setDemoOtpCode(code);
-        setEnteredOtp(code);
-        setOtpToken(data.otpToken || '');
-        setWhatsappOtpLink(data.whatsappOtpUrl || '');
-      } else {
-        setOtpMessage(data.error || "Failed to generate OTP");
-      }
-    } catch (err) {
-      setOtpMessage("Error: " + err.message);
-    } finally {
-      setIsRequestingOtp(false);
-    }
-  };
-
-  const handleVerifyOtpAndReset = async (e) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/admin/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'verify-and-reset',
-          otp: enteredOtp,
-          newPin,
-          otpToken
-        })
-      });
-      const data = await res.json();
-
-      if (data.success) {
-        alert("✓ Admin PIN updated successfully! You can now log in.");
-        setIsForgotMode(false);
-        setOtpSent(false);
-        setPin(newPin);
-      } else {
-        alert(data.error || "Invalid OTP code.");
-      }
-    } catch (err) {
-      alert("Error: " + err.message);
-    }
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem('ktc_admin_auth');
-    setSessionAuth(false);
-  };
-
-  // Open Edit Drawer
-  const openEditModal = (product) => {
-    setEditingProduct(product);
-    setFormData({
-      title: product.title || '',
-      sku: product.sku || '',
-      category: product.category || 'Ethnic Wear',
-      fabric: product.fabric || 'Pure Cotton',
-      wholesale_price: product.wholesale_price || 0,
-      retail_price: product.retail_price || 0,
-      moq: product.moq || 30,
-      sizes: product.sizes || ['Free Size'],
-      image: product.image || '',
-      description: product.description || '',
-      stock: product.stock !== undefined ? product.stock : 120,
-      color_variants: product.color_variants || []
-    });
-    setIsDrawerOpen(true);
-  };
-
-  // Open Create Drawer
-  const openCreateModal = () => {
-    setEditingProduct(null);
-    const randomSuffix = Math.floor(100 + Math.random() * 900);
-    setFormData({
-      title: '',
-      sku: `KTC-APP-${randomSuffix}`,
-      category: 'Ethnic Wear',
-      fabric: 'Pure Cotton',
-      wholesale_price: 499,
-      retail_price: 899,
-      moq: 30,
-      sizes: ['M', 'L', 'XL'],
-      image: 'https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?auto=format&fit=crop&q=80&w=900',
-      description: '',
-      stock: 120,
-      color_variants: [
-        { color_name: 'Crimson Red', hex_code: '#8B0000' },
-        { color_name: 'Royal Blue', hex_code: '#000080' }
-      ]
-    });
-    setIsDrawerOpen(true);
-  };
-
-  // Handle Save (Create or Update Product)
-  const handleSaveProduct = async (e) => {
-    e.preventDefault();
-    setIsSaving(true);
-
-    try {
-      const method = editingProduct ? 'PUT' : 'POST';
-      const payload = editingProduct
-        ? { id: editingProduct.id || editingProduct.slug, ...formData }
-        : { ...formData };
-
-      const res = await fetch('/api/admin/products', {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-
-      if (data.success) {
-        if (data.product) {
-          try {
-            const raw = localStorage.getItem('ktc_custom_products');
-            let localList = raw ? JSON.parse(raw) : [];
-            const targetId = data.product.id || data.product.slug;
-            localList = localList.filter(p => (p.id || p.slug) !== targetId);
-            localList.unshift(data.product);
-            localStorage.setItem('ktc_custom_products', JSON.stringify(localList));
-          } catch {}
-        }
-        // Unblock from deleted products if previously recorded
-        try {
-          const rawDel = localStorage.getItem('ktc_deleted_products');
-          if (rawDel) {
-            let delList = JSON.parse(rawDel);
-            const targetId = (data.product && (data.product.id || data.product.slug)) || (editingProduct && (editingProduct.id || editingProduct.slug));
-            delList = delList.filter(item => item !== targetId);
-            localStorage.setItem('ktc_deleted_products', JSON.stringify(delList));
-            window.dispatchEvent(new Event('storage'));
-          }
-        } catch {}
-
-        setIsDrawerOpen(false);
-        fetchProducts();
-        alert(data.gitSynced ? "✓ Product saved & committed to GitHub repo!" : "✓ Product saved to Live Catalog successfully!");
-      } else {
-        alert("Failed to save: " + data.error);
-      }
-    } catch (err) {
-      alert("Save error: " + err.message);
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  // Handle Delete with Full Admin Access
-  const handleDeleteProduct = async (id, title) => {
-    if (!confirm(`Are you sure you want to permanently delete "${title}"?`)) return;
-
-    try {
-      setProducts(prev => prev.filter(p => (p.id || p.slug) !== id && p.id !== id && p.slug !== id));
-
-      // Persist in deleted IDs registry in localStorage
-      try {
-        const rawDel = localStorage.getItem('ktc_deleted_products');
-        const list = rawDel ? JSON.parse(rawDel) : [];
-        if (!list.includes(id)) list.push(id);
-        localStorage.setItem('ktc_deleted_products', JSON.stringify(list));
-
-        // Remove from custom products
-        const raw = localStorage.getItem('ktc_custom_products');
-        if (raw) {
-          let localList = JSON.parse(raw);
-          localList = localList.filter(p => (p.id || p.slug) !== id && p.id !== id && p.slug !== id);
-          localStorage.setItem('ktc_custom_products', JSON.stringify(localList));
-        }
-
-        window.dispatchEvent(new Event('storage'));
-      } catch {}
-
-      // Send API DELETE request to server
-      await fetch(`/api/admin/products?id=${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-      alert(`✓ "${title}" permanently removed from catalog.`);
-
-    } catch (err) {
-      console.warn("Delete request completed locally:", err.message);
-    } finally {
-      fetchProducts();
-    }
-  };
-
-  // Restore Factory Items
-  const handleRestoreCatalog = () => {
-    if (!confirm("Are you sure you want to restore all factory catalog items? This will unhide any deleted items.")) return;
-    try {
-      localStorage.removeItem('ktc_deleted_products');
-      window.dispatchEvent(new Event('storage'));
-    } catch {}
-    fetchProducts();
-    alert("✓ All factory catalog items restored successfully!");
-  };
-
-  // Image File Upload (Handles Camera Shoot & Device Storage)
-  const handleFileUpload = async (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-
-    // 1. Instant local preview via FileReader so photo is immediately visible
-    const reader = new FileReader();
-    reader.onload = (loadEv) => {
-      const dataUri = loadEv.target?.result;
-      if (dataUri) {
-        setFormData(prev => ({ ...prev, image: dataUri }));
+  useEffect(() => {
+    if (!drawerOpen && !pendingDelete) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (pendingDelete) setPendingDelete(null);
+        else setDrawerOpen(false);
       }
     };
-    reader.readAsDataURL(file);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen, pendingDelete]);
 
-    // 2. Upload file to server or repo storage
-    setIsUploading(true);
-    const fd = new FormData();
-    fd.append('file', file);
-
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoggingIn(true);
     try {
-      const res = await fetch('/api/admin/upload', {
+      const res = await fetch('/api/admin/auth', {
         method: 'POST',
-        body: fd
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', password }),
       });
       const data = await res.json();
-      if (data.success && data.url) {
-        setFormData(prev => ({ ...prev, image: data.url }));
+      if (!res.ok || !data.success) {
+        setLoginError(data.error || 'Authentication failed.');
+        return;
       }
-    } catch (err) {
-      console.warn("Upload server note (retaining local photo preview):", err.message);
+      setPassword('');
+      setAuthenticated(true);
+      loadAll();
+    } catch {
+      setLoginError('Network error signing in.');
     } finally {
-      setIsUploading(false);
+      setLoggingIn(false);
     }
   };
 
-  // Create Draft Order
-  const handleCreateDraftOrder = (draftPayload) => {
-    const newOrder = MedusaCommerce.orders.createDraftOrder(draftPayload);
-    setOrders(MedusaCommerce.orders.listOrders());
-    alert(`✓ Draft Wholesale Order ${newOrder.display_id} generated successfully!`);
+  const handleLogout = async () => {
+    await fetch('/api/admin/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'logout' }),
+    }).catch(() => {});
+    setAuthenticated(false);
+    setProducts([]);
+    setOrders([]);
+    setCustomers([]);
+    setInquiries([]);
+    setAuditLogs([]);
   };
 
-  // Update Order Status
-  const handleUpdateOrderStatus = (orderId, updates) => {
-    MedusaCommerce.orders.updateOrderStatus(orderId, updates);
-    setOrders(MedusaCommerce.orders.listOrders());
+  const openCreate = () => {
+    setEditingId(null);
+    setForm({ ...EMPTY_PRODUCT, sku: `KTC-${Date.now().toString().slice(-5)}` });
+    setDrawerOpen(true);
   };
 
-  // Adjust Stock
-  const handleAdjustStock = ({ productId, locationId, delta, reason }) => {
-    MedusaCommerce.inventory.adjustStock(productId, locationId, delta, reason);
-    setProducts(prev => prev.map(p => {
-      if ((p.id || p.slug) === productId) {
-        const cur = Number(p.stock !== undefined ? p.stock : 120);
-        return { ...p, stock: Math.max(0, cur + Number(delta)) };
+  const openEdit = (p) => {
+    setEditingId(p.id);
+    setForm({
+      ...EMPTY_PRODUCT,
+      ...p,
+      ai_model_image: p.ai_model_image || '',
+      color_variants: Array.isArray(p.color_variants) ? p.color_variants : [],
+    });
+    setDrawerOpen(true);
+  };
+
+  const handleUploadImage = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/admin/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        notify(data.error || 'Upload failed.', 'error');
+        return;
       }
-      return p;
-    }));
-    alert(`✓ Stock adjusted by ${delta > 0 ? '+' : ''}${delta} units at warehouse.`);
+      setForm((prev) => ({ ...prev, image: data.url }));
+      notify(`Image uploaded (${data.storage}).`);
+    } catch {
+      notify('Upload failed due to network error.', 'error');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
   };
 
-  // ----------------------------------------------------
-  // RENDER: LOGIN VIEW (IF NOT AUTHENTICATED)
-  // ----------------------------------------------------
-  if (!isAuthenticated) {
+  const handleSaveProduct = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await fetch('/api/admin/products', {
+        method: editingId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(editingId ? { ...form, id: editingId } : form),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        notify(data.error || 'Failed to save product.', 'error');
+        return;
+      }
+      setDrawerOpen(false);
+      notify(editingId ? 'Product updated.' : 'Product created.');
+      loadAll();
+    } catch {
+      notify('Network error saving product.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteConfirmed = async () => {
+    if (!pendingDelete) return;
+    try {
+      const res = await fetch(`/api/admin/products?id=${encodeURIComponent(pendingDelete.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        notify(data.error || 'Delete failed.', 'error');
+        return;
+      }
+      notify(`Deleted "${pendingDelete.title}".`);
+      setPendingDelete(null);
+      loadAll();
+    } catch {
+      notify('Network error deleting product.', 'error');
+    }
+  };
+
+  const handleAdjustStock = async (id, delta) => {
+    try {
+      const res = await fetch('/api/admin/inventory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, delta: Number(delta), reason: 'admin_adjustment' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        notify(data.error || 'Stock update failed.', 'error');
+        return;
+      }
+      notify(`Stock updated to ${data.product.stock}.`);
+      setStockDelta((prev) => ({ ...prev, [id]: '' }));
+      loadAll();
+    } catch {
+      notify('Network error updating stock.', 'error');
+    }
+  };
+
+  const handleOrderPatch = async (id, patch) => {
+    try {
+      const res = await fetch('/api/admin/orders', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, ...patch }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        notify(data.error || 'Failed to update order.', 'error');
+        return;
+      }
+      notify('Order updated.');
+      loadAll();
+    } catch {
+      notify('Network error updating order.', 'error');
+    }
+  };
+
+  const handleInquiryStatus = async (id, status) => {
+    try {
+      const res = await fetch('/api/admin/inquiries', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, status }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        notify(data.error || 'Failed to update inquiry.', 'error');
+        return;
+      }
+      notify('Inquiry updated.');
+      loadAll();
+    } catch {
+      notify('Network error updating inquiry.', 'error');
+    }
+  };
+
+  if (!authChecked) {
     return (
-      <div className="min-h-screen bg-[#070a10] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-[#0b0f17] border border-zinc-800 rounded-3xl p-8 shadow-2xl text-white">
-          <div className="text-center mb-6">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center font-black text-black text-lg mx-auto shadow-lg shadow-amber-500/20 mb-3">
+      <div className="min-h-screen bg-[#070a10] text-zinc-400 flex items-center justify-center text-xs font-mono">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen bg-[#070a10] flex items-center justify-center p-4 text-white">
+        <div className="max-w-md w-full bg-[#0b0f17] border border-zinc-800 rounded-3xl p-8 shadow-2xl space-y-6">
+          <div className="text-center">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500 text-black font-black flex items-center justify-center mx-auto mb-3">
               KTC
             </div>
-            <h1 className="text-xl font-bold tracking-tight">Kamakhya Medusa Admin</h1>
-            <p className="text-xs text-zinc-400 mt-1 font-mono">Headless B2B Wholesale Commerce Engine</p>
+            <h1 className="text-xl font-bold">KTC Admin Portal</h1>
+            <p className="text-xs text-zinc-400 mt-1">Server-verified HttpOnly session authentication</p>
           </div>
 
-          {!isForgotMode ? (
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-zinc-300 block mb-1">
-                  Store Master Password / PIN:
-                </label>
-                <input
-                  type="password"
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value)}
-                  placeholder="Enter Store Password"
-                  className="w-full bg-zinc-950 border border-zinc-700/80 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-400 font-mono"
-                  required
-                />
-              </div>
-
-              {loginError && (
-                <div className="p-3 bg-red-950/60 border border-red-800 text-red-300 text-xs rounded-xl font-mono">
-                  {loginError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={isLoggingIn}
-                className="w-full bg-amber-500 hover:bg-amber-400 text-black font-bold py-3 rounded-xl text-sm transition-all shadow-lg active:scale-98 disabled:opacity-50"
-              >
-                {isLoggingIn ? 'Authenticating...' : 'Enter Medusa Admin Dashboard →'}
-              </button>
-
-              <div className="pt-4 border-t border-zinc-800 flex justify-between items-center text-xs">
-                <button
-                  type="button"
-                  onClick={() => setIsForgotMode(true)}
-                  className="text-zinc-400 hover:text-white underline"
-                >
-                  Reset via WhatsApp OTP
-                </button>
-                <Link href="/" className="text-zinc-400 hover:text-white">
-                  ← Back to Storefront
-                </Link>
-              </div>
-            </form>
-          ) : (
-            <div className="space-y-4 text-xs">
-              <div className="p-3.5 bg-zinc-900 rounded-2xl border border-zinc-800 text-zinc-300">
-                <p className="font-semibold text-white mb-1">Owner OTP Verification</p>
-                <p className="text-[11px] text-zinc-400">
-                  Verification code will be dispatched to registered phone: <strong className="text-white font-mono">{OWNER_PHONE}</strong>
-                </p>
-              </div>
-
-              {!otpSent ? (
-                <div className="space-y-3">
-                  <input
-                    type="tel"
-                    value={recoveryPhone}
-                    onChange={(e) => setRecoveryPhone(e.target.value)}
-                    placeholder="Enter owner phone"
-                    className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-2.5 text-white font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleRequestOtp}
-                    disabled={isRequestingOtp}
-                    className="w-full bg-amber-500 hover:bg-amber-400 text-black font-bold py-2.5 rounded-xl transition-all"
-                  >
-                    {isRequestingOtp ? 'Dispatching OTP...' : 'Send OTP to Phone →'}
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleVerifyOtpAndReset} className="space-y-3">
-                  <input
-                    type="text"
-                    required
-                    value={enteredOtp}
-                    onChange={(e) => setEnteredOtp(e.target.value)}
-                    placeholder="Enter 6-Digit OTP"
-                    className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-2.5 text-white font-mono text-center tracking-widest text-lg"
-                  />
-                  <input
-                    type="password"
-                    required
-                    value={newPin}
-                    onChange={(e) => setNewPin(e.target.value)}
-                    placeholder="Set New Master PIN"
-                    className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-2.5 text-white font-mono"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full bg-amber-500 hover:bg-amber-400 text-black font-bold py-2.5 rounded-xl transition-all"
-                  >
-                    Verify & Reset PIN
-                  </button>
-                </form>
-              )}
-
-              <div className="text-center pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsForgotMode(false)}
-                  className="text-zinc-500 hover:text-zinc-300 underline"
-                >
-                  ← Return to Login
-                </button>
-              </div>
+          {!authConfigured && (
+            <div className="p-3 bg-amber-950/60 border border-amber-800 text-amber-200 text-xs rounded-xl">
+              Admin auth is not configured. Set <code>ADMIN_PASSWORD_HASH</code> and <code>ADMIN_SESSION_SECRET</code> (32+ chars) in environment variables.
             </div>
           )}
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Admin password"
+              autoComplete="current-password"
+              required
+              className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-400"
+            />
+            {loginError && (
+              <div className="p-3 bg-red-950/60 border border-red-800 text-red-200 text-xs rounded-xl">
+                {loginError}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={loggingIn || !authConfigured}
+              className="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold py-3 rounded-xl text-sm cursor-pointer"
+            >
+              {loggingIn ? 'Signing in...' : 'Sign In →'}
+            </button>
+          </form>
+
+          <Link href="/" className="block text-center text-xs text-zinc-400 hover:text-white">
+            ← Back to Storefront
+          </Link>
         </div>
       </div>
     );
   }
 
-  // ----------------------------------------------------
-  // RENDER: AUTHENTICATED MEDUSA ADMIN DASHBOARD
-  // ----------------------------------------------------
+  const tabs = [
+    { id: 'products', label: `Products (${products.length})` },
+    { id: 'orders', label: `Orders (${orders.length})` },
+    { id: 'inventory', label: 'Inventory' },
+    { id: 'customers', label: `Customers (${customers.length})` },
+    { id: 'inquiries', label: `Inquiries (${inquiries.length})` },
+    { id: 'audit', label: 'Audit Logs' },
+    { id: 'status', label: 'System Status' },
+  ];
+
   return (
-    <div className="min-h-screen bg-[#070a10] text-zinc-100 flex flex-col antialiased">
-      <div className="flex flex-1">
-
-        
-        {/* 1. Medusa Sidebar */}
-        <AdminSidebar
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-          productCount={products.length}
-          orderCount={orders.length}
-          onLogout={handleLogout}
-        />
-
-        {/* 2. Main Content Canvas */}
-        <div className="flex-1 flex flex-col min-w-0">
-          
-          {/* Header */}
-          <AdminHeader
-            activeTab={activeTab}
-            onOpenCreateProduct={openCreateModal}
-            onOpenCreateDraftOrder={() => {
-              setActiveTab('orders');
-            }}
-            onRestoreCatalog={handleRestoreCatalog}
-            onSyncModules={fetchProducts}
-            isRefreshing={isLoadingProducts}
-            dbStatus={dbStatus}
-          />
-
-          {/* Body Content by Tab */}
-          <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
-            
-            {activeTab === 'products' && (
-              <ProductsView
-                products={products}
-                isLoading={isLoadingProducts}
-                onEditProduct={openEditModal}
-                onDeleteProduct={handleDeleteProduct}
-                onOpenCreateProduct={openCreateModal}
-              />
-            )}
-
-            {activeTab === 'orders' && (
-              <OrdersView
-                orders={orders}
-                onCreateDraftOrder={handleCreateDraftOrder}
-                onUpdateOrderStatus={handleUpdateOrderStatus}
-                products={products}
-              />
-            )}
-
-            {activeTab === 'inventory' && (
-              <InventoryView
-                products={products}
-                onAdjustStock={handleAdjustStock}
-              />
-            )}
-
-            {activeTab === 'price_lists' && (
-              <PricingView />
-            )}
-
-            {activeTab === 'customers' && (
-              <CustomersView />
-            )}
-
-            {activeTab === 'promotions' && (
-              <PromotionsView />
-            )}
-
-            {activeTab === 'workflows' && (
-              <WorkflowsView />
-            )}
-
-            {activeTab === 'gateway' && (
-              <GatewayView />
-            )}
-
-            {activeTab === 'settings' && (
-              <div className="bg-[#0b0f17] border border-zinc-800/80 rounded-xl p-6 space-y-6 max-w-2xl">
-                <div>
-                  <h3 className="text-base font-bold text-white">Admin Security & Master Password</h3>
-                  <p className="text-xs text-zinc-400 mt-1">Configure access keys and offline backup settings</p>
-                </div>
-
-                <div className="space-y-4 text-xs font-mono">
-                  <div className="p-4 bg-zinc-900/60 rounded-xl border border-zinc-800 space-y-2">
-                    <div className="text-zinc-400">Store Master Password:</div>
-                    <div className="text-lg font-bold text-amber-300 tracking-widest font-mono">••••••</div>
-                    <div className="text-[11px] text-zinc-500 font-sans">
-                      Protected master key configured in environment. To reset, use WhatsApp OTP recovery.
-                    </div>
-                  </div>
-
-                  <div className="p-4 bg-zinc-900/60 rounded-xl border border-zinc-800 space-y-2">
-                    <div className="text-zinc-400">Registered Recovery Phone:</div>
-                    <div className="text-white font-bold">{OWNER_PHONE}</div>
-                    <div className="text-[11px] text-zinc-500 font-sans">
-                      SMS and WhatsApp OTP tokens are verified against this phone number.
-                    </div>
-                  </div>
-
-                  <div className="pt-2">
-                    <button
-                      onClick={handleRestoreCatalog}
-                      className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-zinc-700 rounded-lg text-xs font-sans transition-colors"
-                    >
-                      ↺ Restore Factory Catalog Items
-                    </button>
-                  </div>
-                </div>
-
-                {/* Cloud Database Integration Section */}
-                <div className="pt-6 border-t border-zinc-800 space-y-4">
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-bold text-white">Free Cloud Database (Supabase / Neon Postgres)</h4>
-                      <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
-                        dbStatus?.configured 
-                          ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}>
-                        {dbStatus?.configured ? `● ${dbStatus.provider.toUpperCase()} ACTIVE` : '○ LOCAL STORAGE'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-400 mt-1">
-                      Enables real-time cloud catalog sync across Netlify, Vercel, and all client devices. Free forever (500MB storage, 50k requests/mo).
-                    </p>
-                  </div>
-
-                  <div className="p-4 bg-zinc-900/60 rounded-xl border border-zinc-800 space-y-3 text-xs">
-                    <div className="flex items-center justify-between text-zinc-300">
-                      <span>Status:</span>
-                      <span className="font-mono text-zinc-200">
-                        {dbStatus?.configured ? `Connected (${dbStatus.provider})` : 'Local Fallback Mode'}
-                      </span>
-                    </div>
-
-                    <div className="text-[11px] text-zinc-400 leading-relaxed space-y-1.5 pt-1 border-t border-zinc-800/60">
-                      <div className="font-semibold text-zinc-200">Quick 2-Minute Free Setup:</div>
-                      <div>1. Create a free project at <strong className="text-zinc-200">supabase.com</strong> (no credit card required).</div>
-                      <div>2. In Supabase SQL Editor, run the script provided in <code className="text-amber-300 bg-zinc-800 px-1 py-0.5 rounded">database-schema.sql</code>.</div>
-                      <div>3. In Netlify or Vercel Environment Variables, add:</div>
-                      <div className="font-mono bg-black/60 p-2 rounded text-[10px] text-emerald-300 space-y-0.5 mt-1">
-                        <div>SUPABASE_URL=https://your-project.supabase.co</div>
-                        <div>SUPABASE_KEY=your-supabase-anon-or-service-key</div>
-                      </div>
-                      <div className="text-[10px] text-zinc-500 pt-1">
-                        * Alternatively, connect any Postgres database using <code className="text-zinc-300 font-mono">DATABASE_URL="postgres://..."</code> (e.g. Neon.tech).
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </main>
+    <div className="min-h-screen bg-[#070a10] text-zinc-100">
+      {toast && (
+        <div
+          className={`fixed top-4 right-4 z-50 px-4 py-2.5 rounded-xl text-xs font-bold shadow-xl border ${
+            toast.type === 'error'
+              ? 'bg-red-950 text-red-200 border-red-800'
+              : 'bg-emerald-950 text-emerald-200 border-emerald-800'
+          }`}
+        >
+          {toast.text}
         </div>
-      </div>
+      )}
 
-      {/* 3. Medusa Slide-Over Side Drawer (`FocusModal` / `Drawer`) */}
-      <ProductDrawer
-        isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
-        editingProduct={editingProduct}
-        formData={formData}
-        setFormData={setFormData}
-        onSave={handleSaveProduct}
-        isSaving={isSaving}
-        isUploading={isUploading}
-        onFileUpload={handleFileUpload}
-        categories={CATEGORIES}
-        fabrics={FABRIC_OPTIONS}
-        sizesOptions={SIZES_OPTIONS}
-      />
+      <header className="border-b border-zinc-800 bg-[#0b0f17] sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="font-black text-amber-400">KTC</span>
+            <h1 className="text-sm font-bold">Admin Console</h1>
+            <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+              dbStatus?.configured
+                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800'
+                : 'bg-amber-950/60 text-amber-300 border-amber-800'
+            }`}>
+              {dbStatus?.configured ? dbStatus.provider.toUpperCase() : 'LOCAL DEV'}
+            </span>
+          </div>
 
-      {/* 4. Global Command Palette (`⌘K`) */}
-      <CommandPalette
-        isOpen={isCommandPaletteOpen}
-        onClose={() => setIsCommandPaletteOpen(false)}
-        products={products}
-        onSelectProduct={(p) => openEditModal(p)}
-        onNavigateTab={(tab) => setActiveTab(tab)}
-        onOpenCreateProduct={openCreateModal}
-        onOpenCreateDraftOrder={() => setActiveTab('orders')}
-      />
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={loadAll}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+            >
+              {loading ? 'Refreshing...' : '↻ Refresh'}
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold cursor-pointer"
+            >
+              + New Product
+            </button>
+            <Link href="/" className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 hover:bg-zinc-800">
+              Storefront
+            </Link>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-3 py-1.5 rounded-lg text-rose-300 hover:bg-rose-950/50 cursor-pointer"
+            >
+              Logout
+            </button>
+          </div>
+        </div>
+
+        <nav className="max-w-7xl mx-auto px-4 sm:px-6 flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                activeTab === t.id
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {activeTab === 'products' && (
+          <section className="bg-[#0b0f17] border border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-zinc-800 flex items-center justify-between">
+              <h2 className="text-sm font-bold">Catalog Products</h2>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsv(
+                    'ktc-products.csv',
+                    [
+                      { key: 'sku', label: 'SKU' },
+                      { key: 'title', label: 'Title' },
+                      { key: 'category', label: 'Category' },
+                      { key: 'hsn_code', label: 'HSN' },
+                      { key: 'wholesale_price', label: 'Wholesale Price' },
+                      { key: 'retail_price', label: 'Retail Price' },
+                      { key: 'moq', label: 'MOQ' },
+                      { key: 'stock', label: 'Stock' },
+                    ],
+                    products
+                  )
+                }
+                className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+              >
+                Export CSV
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-zinc-900/60 text-zinc-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="py-3 px-4">Product</th>
+                    <th className="py-3 px-4">Category / HSN</th>
+                    <th className="py-3 px-4">Wholesale</th>
+                    <th className="py-3 px-4">Retail</th>
+                    <th className="py-3 px-4">MOQ / Stock</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {products.map((p) => (
+                    <tr key={p.id} className="hover:bg-zinc-900/40">
+                      <td className="py-3 px-4 flex items-center gap-3">
+                        <div className="relative w-10 h-12 rounded overflow-hidden bg-zinc-800 flex-shrink-0">
+                          <ProductImage src={p.image} alt={p.title} fill sizes="40px" className="object-cover" />
+                        </div>
+                        <div>
+                          <div className="font-bold text-white">{p.title}</div>
+                          <div className="text-[10px] font-mono text-zinc-400">{p.sku}</div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-zinc-300">
+                        <div>{p.category}</div>
+                        <div className="text-[10px] font-mono text-zinc-500">HSN {p.hsn_code}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono">{formatINR(p.wholesale_price)}</td>
+                      <td className="py-3 px-4 font-mono">{formatINR(p.retail_price)}</td>
+                      <td className="py-3 px-4 font-mono">
+                        {p.moq} / {p.stock}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          p.is_active ? 'bg-emerald-950 text-emerald-300' : 'bg-zinc-800 text-zinc-400'
+                        }`}>
+                          {p.is_active ? 'Active' : 'Hidden'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(p)}
+                          className="text-amber-300 hover:underline font-semibold cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDelete({ id: p.id, title: p.title })}
+                          className="text-rose-400 hover:underline font-semibold cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {products.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-zinc-500">
+                        No products yet. Click &ldquo;+ New Product&rdquo; to add one.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'orders' && (
+          <section className="bg-[#0b0f17] border border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-zinc-800 flex items-center justify-between">
+              <h2 className="text-sm font-bold">Orders &amp; Purchase Orders</h2>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsv(
+                    'ktc-orders.csv',
+                    [
+                      { key: 'display_id', label: 'Order ID' },
+                      { key: 'purchase_mode', label: 'Channel' },
+                      { key: 'status', label: 'Status' },
+                      { key: 'payment_status', label: 'Payment' },
+                      { label: 'Buyer', get: (o) => o.customer_snapshot?.business_name || o.customer_snapshot?.name || '' },
+                      { key: 'grand_total', label: 'Grand Total' },
+                      { key: 'created_at', label: 'Created' },
+                    ],
+                    orders
+                  )
+                }
+                className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+              >
+                Export CSV
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-zinc-900/60 text-zinc-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="py-3 px-4">Order</th>
+                    <th className="py-3 px-4">Buyer</th>
+                    <th className="py-3 px-4">Total / GST</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Payment</th>
+                    <th className="py-3 px-4 text-right">Invoice</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {orders.map((o) => (
+                    <tr key={o.id}>
+                      <td className="py-3 px-4 font-mono">
+                        <div className="font-bold text-white">{o.display_id}</div>
+                        <div className="text-[10px] text-zinc-500 uppercase">{o.purchase_mode}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div>{o.customer_snapshot?.business_name || o.customer_snapshot?.name || 'Guest'}</div>
+                        <div className="text-[10px] font-mono text-zinc-400">{o.customer_snapshot?.phone}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono">
+                        <div>{formatINR(o.grand_total)}</div>
+                        <div className="text-[10px] text-zinc-500">GST {formatINR(o.gst_total)}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <select
+                          value={o.status}
+                          onChange={(e) => handleOrderPatch(o.id, { status: e.target.value })}
+                          className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[11px]"
+                        >
+                          {['pending_confirmation', 'pending_payment', 'processing', 'fulfilled', 'shipped', 'delivered', 'cancelled'].map((s) => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-3 px-4">
+                        <select
+                          value={o.payment_status}
+                          onChange={(e) => handleOrderPatch(o.id, { payment_status: e.target.value })}
+                          className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[11px]"
+                        >
+                          {['pending', 'authorized', 'paid', 'terms_30d', 'refunded'].map((s) => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <Link
+                          href={`/order/${o.tracking_token}`}
+                          target="_blank"
+                          className="text-amber-300 hover:underline font-semibold"
+                        >
+                          View / Print ↗
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {orders.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-zinc-500">
+                        No persisted orders yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'inventory' && (
+          <section className="bg-[#0b0f17] border border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-zinc-800">
+              <h2 className="text-sm font-bold">Stock Ledger</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-zinc-900/60 text-zinc-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="py-3 px-4">SKU / Title</th>
+                    <th className="py-3 px-4">On Hand</th>
+                    <th className="py-3 px-4">Reserved</th>
+                    <th className="py-3 px-4">Available</th>
+                    <th className="py-3 px-4">Adjust</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {products.map((p) => {
+                    const available = Math.max(0, Number(p.stock) - Number(p.reserved_stock || 0));
+                    return (
+                      <tr key={p.id}>
+                        <td className="py-3 px-4">
+                          <div className="font-bold">{p.title}</div>
+                          <div className="text-[10px] font-mono text-zinc-400">{p.sku}</div>
+                        </td>
+                        <td className="py-3 px-4 font-mono">{p.stock}</td>
+                        <td className="py-3 px-4 font-mono">{p.reserved_stock || 0}</td>
+                        <td className={`py-3 px-4 font-mono font-bold ${available < 20 ? 'text-amber-300' : 'text-emerald-400'}`}>
+                          {available}
+                        </td>
+                        <td className="py-3 px-4 flex items-center gap-2">
+                          <input
+                            type="number"
+                            value={stockDelta[p.id] ?? ''}
+                            onChange={(e) => setStockDelta((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                            placeholder="+/- qty"
+                            className="w-24 bg-zinc-950 border border-zinc-700 rounded px-2 py-1 font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleAdjustStock(p.id, stockDelta[p.id])}
+                            disabled={!stockDelta[p.id] || Number(stockDelta[p.id]) === 0}
+                            className="px-2.5 py-1 bg-amber-500 disabled:opacity-40 text-black font-bold rounded cursor-pointer"
+                          >
+                            Apply
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'customers' && (
+          <section className="bg-[#0b0f17] border border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-zinc-800 flex items-center justify-between">
+              <h2 className="text-sm font-bold">Registered Customers</h2>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsv(
+                    'ktc-customers.csv',
+                    [
+                      { key: 'name', label: 'Name' },
+                      { key: 'business_name', label: 'Business' },
+                      { key: 'phone', label: 'Phone' },
+                      { key: 'email', label: 'Email' },
+                      { key: 'city', label: 'City' },
+                      { key: 'gstin', label: 'GSTIN' },
+                      { key: 'account_type', label: 'Channel' },
+                    ],
+                    customers
+                  )
+                }
+                className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+              >
+                Export CSV
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-zinc-900/60 text-zinc-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="py-3 px-4">Name</th>
+                    <th className="py-3 px-4">Business / GSTIN</th>
+                    <th className="py-3 px-4">Phone</th>
+                    <th className="py-3 px-4">City</th>
+                    <th className="py-3 px-4">Channel</th>
+                    <th className="py-3 px-4 text-right">WhatsApp</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {customers.map((c) => (
+                    <tr key={c.id}>
+                      <td className="py-3 px-4 font-bold">{c.name}</td>
+                      <td className="py-3 px-4">
+                        <div>{c.business_name || '—'}</div>
+                        {c.gstin && <div className="text-[10px] font-mono text-amber-300">{c.gstin}</div>}
+                      </td>
+                      <td className="py-3 px-4 font-mono">+{c.phone}</td>
+                      <td className="py-3 px-4">{c.city || '—'}</td>
+                      <td className="py-3 px-4 uppercase text-[10px] font-mono">{c.account_type}</td>
+                      <td className="py-3 px-4 text-right">
+                        <a
+                          href={buildWhatsAppUrl(c.phone, `Namaste ${c.name}, greetings from Kamakhya Trading Co!`)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-emerald-400 hover:underline font-semibold"
+                        >
+                          Message ↗
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                  {customers.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-zinc-500">
+                        No registered customers yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'inquiries' && (
+          <section className="bg-[#0b0f17] border border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-zinc-800">
+              <h2 className="text-sm font-bold">Inquiries &amp; Restock Requests</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-zinc-900/60 text-zinc-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="py-3 px-4">Type</th>
+                    <th className="py-3 px-4">Customer</th>
+                    <th className="py-3 px-4">Notes</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {inquiries.map((inq) => (
+                    <tr key={inq.id}>
+                      <td className="py-3 px-4 uppercase font-mono text-[10px]">{inq.inquiry_type}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-bold">{inq.customer_name}</div>
+                        <div className="text-[10px] font-mono text-zinc-400">{inq.phone}</div>
+                      </td>
+                      <td className="py-3 px-4 max-w-sm text-zinc-300">{inq.notes}</td>
+                      <td className="py-3 px-4">
+                        <select
+                          value={inq.status}
+                          onChange={(e) => handleInquiryStatus(inq.id, e.target.value)}
+                          className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[11px]"
+                        >
+                          {['pending', 'contacted', 'converted', 'closed'].map((s) => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-zinc-400">
+                        {inq.created_at ? new Date(inq.created_at).toLocaleDateString('en-IN') : ''}
+                      </td>
+                    </tr>
+                  ))}
+                  {inquiries.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-10 text-center text-zinc-500">
+                        No inquiries yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'audit' && (
+          <section className="bg-[#0b0f17] border border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-zinc-800">
+              <h2 className="text-sm font-bold">Security &amp; Admin Audit Logs</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left font-mono">
+                <thead className="bg-zinc-900/60 text-zinc-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="py-3 px-4">Time</th>
+                    <th className="py-3 px-4">Action</th>
+                    <th className="py-3 px-4">Entity</th>
+                    <th className="py-3 px-4">IP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {auditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="py-2.5 px-4 text-zinc-400">
+                        {new Date(log.created_at).toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2.5 px-4 text-amber-300">{log.action}</td>
+                      <td className="py-2.5 px-4">{log.entity_type}{log.entity_id ? `:${log.entity_id}` : ''}</td>
+                      <td className="py-2.5 px-4 text-zinc-400">{log.ip_address || '—'}</td>
+                    </tr>
+                  ))}
+                  {auditLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="py-10 text-center text-zinc-500 font-sans">
+                        Audit logs will appear once a cloud database is connected.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'status' && (
+          <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="bg-[#0b0f17] border border-zinc-800 rounded-2xl p-5 space-y-2 text-xs">
+              <h3 className="font-bold text-sm">Infrastructure Health</h3>
+              <p>Database: <strong className="font-mono">{dbStatus?.configured ? dbStatus.provider.toUpperCase() : 'NOT CONFIGURED'}</strong></p>
+              <p>Image Storage: <strong className="font-mono">{dbStatus?.storageConfigured ? 'SUPABASE STORAGE' : 'LOCAL DEV FALLBACK'}</strong></p>
+              <p>Admin Auth: <strong className="font-mono">{dbStatus?.authConfigured ? 'SCRYPT + HMAC COOKIE' : 'NOT CONFIGURED'}</strong></p>
+              <p>AI Assistant: <strong className="font-mono">{dbStatus?.geminiConfigured ? 'GEMINI CONNECTED' : 'CATALOG SEARCH ENGINE'}</strong></p>
+            </div>
+            <div className="bg-[#0b0f17] border border-zinc-800 rounded-2xl p-5 space-y-2 text-xs text-zinc-300">
+              <h3 className="font-bold text-sm text-white">Active India GST Slabs (Sep 22, 2025)</h3>
+              <p>Unstitched sarees &amp; fabrics (HSN 5007/5208/5407): <strong>5%</strong></p>
+              <p>Readymade apparel ≤ ₹2,500/pc (post-discount): <strong>5%</strong></p>
+              <p>Readymade apparel &gt; ₹2,500/pc (post-discount): <strong>18%</strong></p>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Product Editor Drawer */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Product Editor">
+          <div className="fixed inset-0 bg-black/70" onClick={() => setDrawerOpen(false)} />
+          <form
+            onSubmit={handleSaveProduct}
+            className="relative z-10 w-full max-w-lg bg-[#0b0f17] border-l border-zinc-800 h-full overflow-y-auto p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <h2 className="text-base font-bold">{editingId ? 'Edit Product' : 'Create Product'}</h2>
+              <button type="button" onClick={() => setDrawerOpen(false)} className="text-zinc-400 hover:text-white cursor-pointer">×</button>
+            </div>
+
+            <div>
+              <label className="block text-zinc-400 mb-1">Title *</label>
+              <input
+                required
+                value={form.title}
+                onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-zinc-400 mb-1">SKU *</label>
+                <input
+                  required
+                  value={form.sku}
+                  onChange={(e) => setForm((f) => ({ ...f, sku: e.target.value }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 font-mono uppercase"
+                />
+              </div>
+              <div>
+                <label className="block text-zinc-400 mb-1">HSN Code</label>
+                <input
+                  value={form.hsn_code}
+                  onChange={(e) => setForm((f) => ({ ...f, hsn_code: e.target.value }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-zinc-400 mb-1">Category</label>
+                <select
+                  value={form.category}
+                  onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2"
+                >
+                  {CATEGORIES.filter((c) => c !== 'All Collections').map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-zinc-400 mb-1">Fabric</label>
+                <select
+                  value={form.fabric}
+                  onChange={(e) => setForm((f) => ({ ...f, fabric: e.target.value }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2"
+                >
+                  {FABRIC_OPTIONS.map((fab) => (
+                    <option key={fab} value={fab}>{fab}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              <div>
+                <label className="block text-zinc-400 mb-1">Wholesale ₹</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  required
+                  value={form.wholesale_price}
+                  onChange={(e) => setForm((f) => ({ ...f, wholesale_price: Number(e.target.value) }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-zinc-400 mb-1">Retail ₹</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  required
+                  value={form.retail_price}
+                  onChange={(e) => setForm((f) => ({ ...f, retail_price: Number(e.target.value) }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-zinc-400 mb-1">MOQ</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={form.moq}
+                  onChange={(e) => setForm((f) => ({ ...f, moq: parseInt(e.target.value, 10) || 1 }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-zinc-400 mb-1">Stock</label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={form.stock}
+                  onChange={(e) => setForm((f) => ({ ...f, stock: parseInt(e.target.value, 10) || 0 }))}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-2 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-[11px]">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.is_unstitched)}
+                  onChange={(e) => setForm((f) => ({ ...f, is_unstitched: e.target.checked }))}
+                />
+                <span>Unstitched / Saree (5% GST)</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.is_featured)}
+                  onChange={(e) => setForm((f) => ({ ...f, is_featured: e.target.checked }))}
+                />
+                <span>Featured in Hero</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.is_active !== false}
+                  onChange={(e) => setForm((f) => ({ ...f, is_active: e.target.checked }))}
+                />
+                <span>Active</span>
+              </label>
+            </div>
+
+            <div>
+              <label className="block text-zinc-400 mb-1">Sizes</label>
+              <div className="flex flex-wrap gap-1.5">
+                {SIZE_OPTIONS.map((sz) => {
+                  const selected = form.sizes.includes(sz);
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          sizes: selected
+                            ? f.sizes.filter((s) => s !== sz)
+                            : [...f.sizes, sz],
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded border cursor-pointer ${
+                        selected ? 'bg-amber-500 text-black border-amber-500 font-bold' : 'border-zinc-700 text-zinc-300'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-zinc-400">Primary Image (URL or JPEG/PNG/WebP upload ≤ 4MB) *</label>
+              <input
+                required
+                value={form.image}
+                onChange={(e) => setForm((f) => ({ ...f, image: e.target.value }))}
+                placeholder="https://..."
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2"
+              />
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                onChange={handleUploadImage}
+                disabled={uploading}
+                className="block text-zinc-400"
+              />
+              {uploading && <p className="text-amber-300">Uploading image...</p>}
+            </div>
+
+            <div>
+              <label className="block text-zinc-400 mb-1">Alternate Styled Image URL (optional)</label>
+              <input
+                value={form.ai_model_image}
+                onChange={(e) => setForm((f) => ({ ...f, ai_model_image: e.target.value }))}
+                placeholder="https://..."
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-zinc-400">Color Variants</label>
+              <div className="flex gap-2">
+                <input
+                  value={newColorName}
+                  onChange={(e) => setNewColorName(e.target.value)}
+                  placeholder="Color name"
+                  className="flex-1 bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-1.5"
+                />
+                <input
+                  type="color"
+                  value={newColorHex}
+                  onChange={(e) => setNewColorHex(e.target.value)}
+                  className="w-10 h-8 rounded bg-zinc-950 border border-zinc-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newColorName.trim()) return;
+                    setForm((f) => ({
+                      ...f,
+                      color_variants: [
+                        ...f.color_variants,
+                        { color_name: newColorName.trim(), hex_code: newColorHex },
+                      ],
+                    }));
+                    setNewColorName('');
+                  }}
+                  className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 rounded-lg font-bold cursor-pointer"
+                >
+                  Add
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {form.color_variants.map((c, idx) => (
+                  <span key={`${c.color_name}-${idx}`} className="inline-flex items-center gap-1.5 px-2 py-1 bg-zinc-900 border border-zinc-700 rounded">
+                    <span className="w-3 h-3 rounded-full" style={{ backgroundColor: c.hex_code }} />
+                    <span>{c.color_name}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          color_variants: f.color_variants.filter((_, i) => i !== idx),
+                        }))
+                      }
+                      className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-zinc-400 mb-1">Description</label>
+              <textarea
+                rows={3}
+                value={form.description}
+                onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2"
+              />
+            </div>
+
+            <div className="pt-2 flex gap-2">
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold rounded-lg cursor-pointer"
+              >
+                {saving ? 'Saving...' : editingId ? 'Save Changes' : 'Create Product'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {pendingDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="fixed inset-0 bg-black/75" onClick={() => setPendingDelete(null)} />
+          <div className="relative z-10 bg-[#0b0f17] border border-zinc-700 rounded-2xl p-6 max-w-sm w-full space-y-4 text-xs">
+            <h3 className="text-sm font-bold text-white">Delete Product?</h3>
+            <p className="text-zinc-400">
+              Permanently remove <strong>{pendingDelete.title}</strong> from the catalog?
+            </p>
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="px-3 py-2 bg-zinc-800 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteConfirmed}
+                className="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg cursor-pointer"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

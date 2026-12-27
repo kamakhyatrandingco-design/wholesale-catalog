@@ -1,17 +1,26 @@
 import { NextResponse } from 'next/server';
-import { isDatabaseConfigured, getDatabaseProvider } from '@/app/lib/db';
+import { isAuthConfigured, requireAdmin } from '@/app/lib/auth';
+import { getDatabaseProvider, getSupabaseAdminConfig, isDatabaseConfigured } from '@/app/lib/db';
 
 export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
 
-export async function GET() {
-  const isConfigured = isDatabaseConfigured();
+export async function GET(req) {
+  const auth = requireAdmin(req);
+  if (!auth.authorized) return auth.response;
+
+  const configured = isDatabaseConfigured();
   const provider = getDatabaseProvider();
+  const storageConfigured = Boolean(getSupabaseAdminConfig());
 
   return NextResponse.json({
-    configured: isConfigured,
+    configured,
     provider,
-    message: isConfigured 
-      ? `Connected to ${provider.toUpperCase()} database`
-      : 'Using local storage mode. Connect free Supabase or Neon DB to enable persistent multi-user cloud storage.'
+    storageConfigured,
+    authConfigured: isAuthConfigured(),
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    message: configured
+      ? `Connected to ${provider.toUpperCase()} database.`
+      : 'Database not configured. Add SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY or DATABASE_URL.',
   });
 }
